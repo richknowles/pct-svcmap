@@ -121,8 +121,8 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 			}
 			// Always record the numeric port itself: semantic names cover
 			// only well-known ports, and the number is the ground truth
-			// operators search by (e.g. port-4533 for Navidrome).
-			set[fmt.Sprintf("port-%d", svc.Port)] = true
+			// operators search by (e.g. 4533 for Navidrome).
+			set[fmt.Sprintf("%d", svc.Port)] = true
 		}
 	}
 
