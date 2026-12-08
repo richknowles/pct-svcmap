@@ -1,7 +1,11 @@
 package tagger
 
 import (
+	"crypto/tls"
 	"fmt"
+	"net"
+	"net/http"
+	"time"
 	"regexp"
 	"sort"
 	"strings"
@@ -116,13 +120,12 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 			if isLoopbackBind(svc.BindAddr) {
 				continue
 			}
-			if tag, ok := portTags[svc.Port]; ok {
-				set[tag] = true
+			// Tag only web-UI ports: the ports an operator taps to get
+			// into the guest. A port earns its number tag only if it
+			// answers HTTP or HTTPS on one of the guest IPs.
+			if isUIPort(result.IPs, svc.Port) {
+				set[fmt.Sprintf("%d", svc.Port)] = true
 			}
-			// Always record the numeric port itself: semantic names cover
-			// only well-known ports, and the number is the ground truth
-			// operators search by (e.g. 4533 for Navidrome).
-			set[fmt.Sprintf("%d", svc.Port)] = true
 		}
 	}
 
@@ -206,4 +209,45 @@ func setToSlice(set map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+
+// isUIPort reports whether ip:port answers HTTP or HTTPS on any of the
+// guest IPs. Any HTTP response counts: a web UI, an API, or a redirect
+// all mean a browser can get in. TLS certificates are not verified:
+// guests commonly serve self-signed certs.
+func isUIPort(ips []string, port int) bool {
+	for _, ip := range ips {
+		if ip == "" || isLoopbackBind(ip) {
+			continue
+		}
+		if probeHTTP(ip, port, false) || probeHTTP(ip, port, true) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeHTTP(ip string, port int, useTLS bool) bool {
+	scheme := "http"
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+	}
+	if useTLS {
+		scheme = "https"
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(fmt.Sprintf("%s://%s:%d/", scheme, ip, port))
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return true
 }
