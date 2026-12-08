@@ -78,6 +78,16 @@ var portTags = map[int]string{
 	27017: "mongodb",
 }
 
+// isLoopbackBind reports whether a service bind address is loopback-only
+// (127.0.0.0/8 or ::1), meaning the service is not reachable from the network.
+// Bind addresses may carry an interface suffix (e.g. "127.0.0.53%lo").
+func isLoopbackBind(bind string) bool {
+	if idx := strings.Index(bind, "%"); idx >= 0 {
+		bind = bind[:idx]
+	}
+	return bind == "::1" || strings.HasPrefix(bind, "127.")
+}
+
 // GenerateTags derives new tags from a GuestScanResult filtered by categories.
 // Pass nil or []TagCategory{CategoryAll} to generate all tags.
 func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []string {
@@ -99,6 +109,12 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 
 	if hasCategory(categories, CategoryPorts) {
 		for _, svc := range result.Services {
+			// Loopback-only services (e.g. template Postfix on 127.0.0.1:25,
+			// systemd-resolved on 127.0.0.53:53) are not network services;
+			// tagging them would mislabel the guest.
+			if isLoopbackBind(svc.BindAddr) {
+				continue
+			}
 			if tag, ok := portTags[svc.Port]; ok {
 				set[tag] = true
 			}
