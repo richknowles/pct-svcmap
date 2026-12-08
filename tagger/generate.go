@@ -1,6 +1,7 @@
 package tagger
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -118,6 +119,10 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 			if tag, ok := portTags[svc.Port]; ok {
 				set[tag] = true
 			}
+			// Always record the numeric port itself: semantic names cover
+			// only well-known ports, and the number is the ground truth
+			// operators search by (e.g. port-4533 for Navidrome).
+			set[fmt.Sprintf("port-%d", svc.Port)] = true
 		}
 	}
 
