@@ -180,6 +180,7 @@ func RenderSecurityFullMarkdown(w io.Writer, results []scanner.GuestScanResult,
 
 	totalCritical, totalHigh, totalMedium := countBySeverity(entries)
 	p("# Security Audit — %s — %s\n\n", node, time.Now().Format("2006-01-02 15:04:05"))
+	p("> **Attack-surface score is a heuristic ranking, not a CVSS-style severity:** CRITICAL = 30, HIGH = 15, MEDIUM = 5 points per exposed risky port, capped at 100. Use it to order work, not to compare against external scores.\n\n")
 	p("| Metric | Value |\n|---|---|\n")
 	p("| Node | %s |\n", mdSafe(node))
 	p("| Guests scanned | %d |\n", len(results))
