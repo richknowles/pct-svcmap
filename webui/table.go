@@ -95,6 +95,20 @@ func Identify(hints ...string) *App {
 	return nil
 }
 
+// IdentifyGuest names a guest for display (notes). The guest's own name may
+// match any app, including generic names such as caddy or traefik: the
+// owner chose that name. Hostnames follow the stricter Identify rules.
+// Container images and processes are deliberately not accepted here: a
+// Docker host running many apps is not one app.
+func IdentifyGuest(name string, hostnames ...string) *App {
+	for _, k := range hintKeys(name) {
+		if a, ok := byKey[k]; ok {
+			return a
+		}
+	}
+	return Identify(hostnames...)
+}
+
 // hintKeys derives lookup keys from one hint, most specific first:
 // "ghcr.io/louislam/uptime-kuma:1" -> "uptimekuma";
 // "jellyfin-01.lan" -> "jellyfin01", "jellyfin".

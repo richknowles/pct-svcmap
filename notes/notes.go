@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func has(secs []Section, want Section) bool {
 // The app name comes from the guest name or hostname only, never from a
 // container image: a Docker host running many apps is not one app.
 func Build(r scanner.GuestScanResult, secs []Section, now time.Time) string {
-	app := webui.Identify(append([]string{r.Name}, r.Domains...)...)
+	app := webui.IdentifyGuest(r.Name, r.Domains...)
 
 	var risky []scanner.Service
 	if has(secs, SectionAlerts) {
@@ -103,12 +104,32 @@ func Build(r scanner.GuestScanResult, secs []Section, now time.Time) string {
 	line("%s", StartMarker)
 	line("<div align='center'>")
 	line("<h3 style='margin: 12px 0 6px;'>%s</h3>", esc(title))
+	var uis []webui.UI
 	for _, ui := range r.WebUI.UIs {
-		if ui.URL == "" {
-			continue
+		if ui.URL != "" {
+			uis = append(uis, ui)
 		}
-		shown := strings.TrimPrefix(strings.TrimPrefix(ui.URL, "https://"), "http://")
-		line("<p style='margin: 4px 0;'><a href='%s' %s>Web UI · %s</a></p>", esc(ui.URL), link, esc(shown))
+	}
+	if len(uis) <= maxListedUIs {
+		for _, ui := range uis {
+			line("<p style='margin: 4px 0;'><a href='%s' %s>Web UI · %s</a></p>", esc(ui.URL), link, esc(hostPort(ui.URL)))
+		}
+	} else {
+		// Many UIs (a Docker host): one wrapped line, host shown once.
+		host, same := uiHost(uis)
+		var parts []string
+		for _, ui := range uis {
+			text := hostPort(ui.URL)
+			if same {
+				text = strconv.Itoa(ui.Port)
+			}
+			parts = append(parts, fmt.Sprintf("<a href='%s' %s>%s</a>", esc(ui.URL), link, esc(text)))
+		}
+		label := "Web UIs"
+		if same {
+			label = "Web UIs on " + esc(host)
+		}
+		line("<p style='margin: 4px 0;'>%s: %s</p>", label, strings.Join(parts, " · "))
 	}
 	if app != nil {
 		line("<p style='margin: 4px 0;'><a href='%s' %s>community-scripts: %s</a></p>", esc(app.URL()), link, esc(app.Slug))
@@ -128,6 +149,31 @@ func Build(r scanner.GuestScanResult, secs []Section, now time.Time) string {
 	line("</div>")
 	b.WriteString(EndMarker)
 	return b.String()
+}
+
+// maxListedUIs is the most web UIs shown one per line; beyond it they are
+// listed inline on a single wrapped line.
+const maxListedUIs = 4
+
+func hostPort(u string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
+}
+
+// uiHost returns the shared host of all UIs, if they share one.
+func uiHost(uis []webui.UI) (string, bool) {
+	host := ""
+	for i, ui := range uis {
+		h := hostPort(ui.URL)
+		if j := strings.LastIndex(h, ":"); j >= 0 {
+			h = h[:j]
+		}
+		if i == 0 {
+			host = h
+		} else if h != host {
+			return "", false
+		}
+	}
+	return host, host != ""
 }
 
 // ErrMalformed means the existing notes have pct-svcmap markers that do not

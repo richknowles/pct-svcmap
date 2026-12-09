@@ -222,3 +222,45 @@ func TestApplyRefusedWritesNothing(t *testing.T) {
 		t.Fatal("wrote despite malformed markers")
 	}
 }
+
+// Decision: many web UIs render inline on one wrapped line, host shown once.
+func TestBuildManyUIsInline(t *testing.T) {
+	r := scanner.GuestScanResult{Name: "docker"}
+	for _, p := range []int{1111, 1990, 3000, 8089, 9443} {
+		scheme := "http"
+		if p == 9443 {
+			scheme = "https"
+		}
+		r.WebUI.UIs = append(r.WebUI.UIs, webui.UI{Port: p, URL: fmt.Sprintf("%s://10.0.0.25:%d", scheme, p)})
+	}
+	b := Build(r, nil, t1)
+	if strings.Count(b, "<p ") != 1 || !strings.Contains(b, "Web UIs on 10.0.0.25: ") {
+		t.Fatalf("expected one inline line:\n%s", b)
+	}
+	if !strings.Contains(b, "href='https://10.0.0.25:9443'") || !strings.Contains(b, ">8089</a>") {
+		t.Fatalf("links missing:\n%s", b)
+	}
+	// Four or fewer stay one per line.
+	r.WebUI.UIs = r.WebUI.UIs[:4]
+	if b := Build(r, nil, t1); strings.Count(b, "Web UI · ") != 4 {
+		t.Fatalf("expected one line per UI:\n%s", b)
+	}
+}
+
+// Decision: the guest's own name may match generic app names (the owner
+// chose it); images and processes still never name a guest.
+func TestBuildGenericNameFromGuestNameOnly(t *testing.T) {
+	r := scanner.GuestScanResult{Name: "caddy", WebUI: webui.Result{UIs: []webui.UI{{Port: 9090, URL: "https://10.0.0.5:9090"}}}}
+	if b := Build(r, nil, t1); !strings.Contains(b, "community-scripts: caddy") {
+		t.Fatalf("caddy guest not named:\n%s", b)
+	}
+	r = scanner.GuestScanResult{
+		Name:             "proxybox",
+		DockerContainers: []scanner.DockerContainer{{Image: "caddy:2"}},
+		Services:         []scanner.Service{{Port: 80, ProcessName: "caddy"}},
+		WebUI:            webui.Result{UIs: []webui.UI{{Port: 80, URL: "http://10.0.0.7:80"}}},
+	}
+	if b := Build(r, nil, t1); strings.Contains(b, "Caddy") || !strings.Contains(b, ">proxybox</h3>") {
+		t.Fatalf("named from image/process:\n%s", b)
+	}
+}

@@ -204,3 +204,15 @@ func TestHTTPProber(t *testing.T) {
 		t.Errorf("closed port reached: %+v", r)
 	}
 }
+
+func TestIdentifyGuestAllowsGenericGuestNameOnly(t *testing.T) {
+	if a := IdentifyGuest("caddy"); a == nil || a.Slug != "caddy" {
+		t.Fatalf("IdentifyGuest(caddy) = %+v", a)
+	}
+	if a := Identify("caddy"); a != nil {
+		t.Fatalf("Identify must keep rejecting generic hints, got %+v", a)
+	}
+	if a := IdentifyGuest("docker", "nginx.lan"); a != nil {
+		t.Fatalf("docker/nginx must not name a guest, got %+v", a)
+	}
+}
