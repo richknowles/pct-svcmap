@@ -21,7 +21,10 @@ import (
 const currentVersion = "v1.2.0"
 const repoURL = "https://github.com/richknowles/pct-svcmap"
 const authorName = "Rich Knowles"
-const authorEmail = "rich@ajricardo.com"
+
+// issuesURL is the public contact point. No personal email address is
+// compiled into the binary.
+const issuesURL = "https://github.com/richknowles/pct-svcmap/issues"
 
 func main() {
 	flag.Usage = func() {
@@ -61,11 +64,11 @@ EXAMPLES:
   pct-svcmap --notes --dry-run                  # Preview notes without writing
   pct-svcmap --check-update                     # Check for updates
 
-Developed by: %s <%s>
-Bugs? %s
+Developed by: %s
+Bugs and ideas: %s
 Home page: %s
 
-`, authorName, authorEmail, repoURL+"/issues", repoURL)
+`, authorName, issuesURL, repoURL)
 	}
 
 	nodeFlag := flag.String("node", defaultHostname(), "Proxmox node name")
@@ -105,7 +108,8 @@ Home page: %s
 
 	if *versionFlag {
 		fmt.Printf("pct-svcmap %s\n", currentVersion)
-		fmt.Printf("Developed by: %s <%s>\n", authorName, authorEmail)
+		fmt.Printf("Developed by: %s\n", authorName)
+		fmt.Printf("Bugs and ideas: %s\n", issuesURL)
 		fmt.Printf("Home page: %s\n", repoURL)
 		return
 	}
@@ -328,7 +332,7 @@ func printSummaryTable(results []scanner.GuestScanResult, diffs []tagger.TagDiff
 
 func checkForUpdate() {
 	fmt.Printf("pct-svcmap %s\n", currentVersion)
-	fmt.Printf("Developed by: %s <%s>\n", authorName, authorEmail)
+	fmt.Printf("Developed by: %s\n", authorName)
 	fmt.Println()
 
 	resp, err := http.Get(repoURL + "/releases")
