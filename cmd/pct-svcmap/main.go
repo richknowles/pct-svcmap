@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/richknowles/pct-svcmap/reporter"
 	"github.com/richknowles/pct-svcmap/scanner"
 	"github.com/richknowles/pct-svcmap/tagger"
+	"github.com/richknowles/pct-svcmap/webui"
 )
 
 const currentVersion = "v1.2.0"
@@ -47,6 +49,9 @@ OPTIONS:
   --apply                Write the planned tags/notes (without it: dry run)
   --filter string        Filter guests by name glob pattern
   --nmap string          nmap cross-validation mode: quick, default, full
+  --deny-ports list      Extra ports never treated as web UIs (e.g. 8081,9000)
+  --allow-ports list     Remove ports from the built-in denylist
+  --no-probe             Skip the HTTP web-UI probe (community-scripts matches only)
   --include-stopped      Include stopped/paused guests
   --workers int          Concurrent worker count (default: 10)
   --timeout int          Per-exec timeout in seconds (default: 5)
@@ -87,6 +92,9 @@ Home page: %s
 	includeStoppedFlag := flag.Bool("include-stopped", false, "Include stopped/paused guests")
 	nmapFlag := flag.String("nmap", "", "nmap cross-validation mode: quick, default, full")
 	verboseFlag := flag.Bool("verbose", false, "Verbose logging to stderr")
+	denyPortsFlag := flag.String("deny-ports", "", "Comma-separated ports never treated as web UIs, added to the built-in denylist")
+	allowPortsFlag := flag.String("allow-ports", "", "Comma-separated ports to remove from the built-in denylist")
+	noProbeFlag := flag.Bool("no-probe", false, "Skip the HTTP web-UI probe; only community-scripts matches are tagged")
 	checkUpdateFlag := flag.Bool("check-update", false, "Check for new version on GitHub")
 	selfUpdateFlag := flag.Bool("self-update", false, "Download and install latest release")
 	versionFlag := flag.Bool("version", false, "Show version info")
@@ -142,6 +150,16 @@ Home page: %s
 		fmt.Fprintln(os.Stderr, "error: --format must be md or json")
 		os.Exit(1)
 	}
+	denyPorts, err := parsePorts(*denyPortsFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: --deny-ports: %v\n", err)
+		os.Exit(1)
+	}
+	allowPorts, err := parsePorts(*allowPortsFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: --allow-ports: %v\n", err)
+		os.Exit(1)
+	}
 	validNmap := map[string]bool{"": true, "quick": true, "default": true, "full": true}
 	if !validNmap[*nmapFlag] {
 		fmt.Fprintln(os.Stderr, "error: --nmap must be quick, default, or full")
@@ -167,6 +185,7 @@ Home page: %s
 		FilterGlob:     *filterFlag,
 		Verbose:        *verboseFlag,
 		NmapMode:       *nmapFlag,
+		WebUI:          webui.NewConfig(denyPorts, allowPorts, *noProbeFlag),
 	}
 	start := time.Now()
 	results, err := scanner.ScanAll(nodeClient, scanCfg)
@@ -437,4 +456,21 @@ func doSelfUpdate() {
 	os.Rename(selfPath, selfPath+".bak")
 	os.Rename(tmpFile, selfPath)
 	fmt.Printf("Updated to %s\n", latest)
+}
+
+// parsePorts parses a comma-separated port list such as "8081, 9000".
+func parsePorts(s string) ([]int, error) {
+	var ports []int
+	for _, f := range strings.Split(s, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		p, err := strconv.Atoi(f)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("invalid port %q", f)
+		}
+		ports = append(ports, p)
+	}
+	return ports, nil
 }

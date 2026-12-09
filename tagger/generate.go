@@ -1,13 +1,9 @@
 package tagger
 
 import (
-	"crypto/tls"
-	"fmt"
-	"net"
-	"net/http"
-	"time"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/richknowles/pct-svcmap/scanner"
@@ -57,42 +53,6 @@ func hasCategory(cats []TagCategory, want TagCategory) bool {
 	return false
 }
 
-// portTags maps well-known ports to semantic tag names.
-var portTags = map[int]string{
-	21:    "ftp",
-	22:    "ssh",
-	23:    "telnet",
-	25:    "smtp",
-	53:    "dns",
-	80:    "http",
-	389:   "ldap",
-	443:   "https",
-	636:   "ldaps",
-	3000:  "grafana",
-	3306:  "mysql",
-	5000:  "registry",
-	5432:  "postgres",
-	5601:  "kibana",
-	6379:  "redis",
-	6443:  "k8s-api",
-	8080:  "http-alt",
-	8443:  "https-alt",
-	9090:  "prometheus",
-	9200:  "elasticsearch",
-	9300:  "elasticsearch",
-	27017: "mongodb",
-}
-
-// isLoopbackBind reports whether a service bind address is loopback-only
-// (127.0.0.0/8 or ::1), meaning the service is not reachable from the network.
-// Bind addresses may carry an interface suffix (e.g. "127.0.0.53%lo").
-func isLoopbackBind(bind string) bool {
-	if idx := strings.Index(bind, "%"); idx >= 0 {
-		bind = bind[:idx]
-	}
-	return bind == "::1" || strings.HasPrefix(bind, "127.")
-}
-
 // GenerateTags derives new tags from a GuestScanResult filtered by categories.
 // Pass nil or []TagCategory{CategoryAll} to generate all tags.
 func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []string {
@@ -113,19 +73,10 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 	}
 
 	if hasCategory(categories, CategoryPorts) {
-		for _, svc := range result.Services {
-			// Loopback-only services (e.g. template Postfix on 127.0.0.1:25,
-			// systemd-resolved on 127.0.0.53:53) are not network services;
-			// tagging them would mislabel the guest.
-			if isLoopbackBind(svc.BindAddr) {
-				continue
-			}
-			// Tag only web-UI ports: the ports an operator taps to get
-			// into the guest. A port earns its number tag only if it
-			// answers HTTP or HTTPS on one of the guest IPs.
-			if isUIPort(result.IPs, svc.Port) {
-				set[fmt.Sprintf("%d", svc.Port)] = true
-			}
+		// Tag = bare port number, confirmed web UIs only (see package
+		// webui). Candidates are never tagged.
+		for _, ui := range result.WebUI.UIs {
+			set[strconv.Itoa(ui.Port)] = true
 		}
 	}
 
@@ -209,45 +160,4 @@ func setToSlice(set map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
-}
-
-
-// isUIPort reports whether ip:port answers HTTP or HTTPS on any of the
-// guest IPs. Any HTTP response counts: a web UI, an API, or a redirect
-// all mean a browser can get in. TLS certificates are not verified:
-// guests commonly serve self-signed certs.
-func isUIPort(ips []string, port int) bool {
-	for _, ip := range ips {
-		if ip == "" || isLoopbackBind(ip) {
-			continue
-		}
-		if probeHTTP(ip, port, false) || probeHTTP(ip, port, true) {
-			return true
-		}
-	}
-	return false
-}
-
-func probeHTTP(ip string, port int, useTLS bool) bool {
-	scheme := "http"
-	transport := &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-	}
-	if useTLS {
-		scheme = "https"
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
-	client := &http.Client{
-		Timeout:   3 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Get(fmt.Sprintf("%s://%s:%d/", scheme, ip, port))
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	return true
 }

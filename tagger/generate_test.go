@@ -1,0 +1,30 @@
+package tagger
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/richknowles/pct-svcmap/scanner"
+	"github.com/richknowles/pct-svcmap/webui"
+)
+
+// Port tags are bare numbers for confirmed web UIs only; candidates and
+// other listeners never become tags.
+func TestPortTagsAreConfirmedUIsOnly(t *testing.T) {
+	r := scanner.GuestScanResult{
+		GuestType: "lxc",
+		Services: []scanner.Service{
+			{Protocol: "tcp", Port: 22, BindAddr: "0.0.0.0"},
+			{Protocol: "tcp", Port: 8096, BindAddr: "0.0.0.0"},
+			{Protocol: "tcp", Port: 8000, BindAddr: "0.0.0.0"},
+		},
+		WebUI: webui.Result{
+			UIs:        []webui.UI{{Port: 8096, Source: "community-scripts"}, {Port: 8089, Source: "http-probe"}},
+			Candidates: []webui.Candidate{{Port: 8000, Reason: "json"}},
+		},
+	}
+	got := GenerateTags(r, []TagCategory{CategoryPorts})
+	if want := []string{"8089", "8096"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("port tags = %v, want %v", got, want)
+	}
+}

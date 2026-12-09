@@ -38,6 +38,8 @@ func runTagging(w io.Writer, client *proxmox.NodeClient, results []scanner.Guest
 		plans = append(plans, tagger.PlanTags(r.VMID, r.Name, r.GuestType, before, r.GeneratedTags))
 	}
 
+	printWebUIReport(w, sorted)
+
 	mode := "dry run"
 	if apply {
 		mode = "--apply"
@@ -96,6 +98,34 @@ func runTagging(w io.Writer, client *proxmox.NodeClient, results []scanner.Guest
 		plans[i] = done
 	}
 	return plans, code
+}
+
+// printWebUIReport lists, per guest, the web UIs that will become port tags
+// and the candidates that will not, so ambiguous ports are visible instead
+// of guessed.
+func printWebUIReport(w io.Writer, sorted []scanner.GuestScanResult) {
+	fmt.Fprintln(w, "\n=== Web-UI detection ===")
+	nUI, nCand := 0, 0
+	for _, r := range sorted {
+		d := r.WebUI
+		if len(d.UIs) == 0 && len(d.Candidates) == 0 && d.App == nil {
+			continue
+		}
+		app := ""
+		if d.App != nil {
+			app = fmt.Sprintf("  [community-scripts: %s]", d.App.Name)
+		}
+		fmt.Fprintf(w, "%-6d %s%s\n", r.VMID, r.Name, app)
+		for _, ui := range d.UIs {
+			nUI++
+			fmt.Fprintf(w, "       UI         %-5d %-28s (%s)\n", ui.Port, ui.URL, ui.Source)
+		}
+		for _, c := range d.Candidates {
+			nCand++
+			fmt.Fprintf(w, "       candidate  %-5d not tagged: %s\n", c.Port, c.Reason)
+		}
+	}
+	fmt.Fprintf(w, "%d web UI(s) confirmed; %d candidate(s) listed for review, not tagged.\n", nUI, nCand)
 }
 
 func printTagDiff(w io.Writer, p tagger.TagDiff) {
