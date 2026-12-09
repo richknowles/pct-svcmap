@@ -6,7 +6,9 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/richknowles/pct-svcmap/notes"
 	"github.com/richknowles/pct-svcmap/proxmox"
 	"github.com/richknowles/pct-svcmap/scanner"
 	"github.com/richknowles/pct-svcmap/tagger"
@@ -145,4 +147,78 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// runNotes plans the pct-svcmap notes block for every guest from its
+// current notes, prints the diff, and writes only when apply is set.
+func runNotes(w io.Writer, client *proxmox.NodeClient, results []scanner.GuestScanResult, secs []notes.Section, apply bool) int {
+	now := time.Now()
+	idx := make([]int, len(results))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.Slice(idx, func(a, b int) bool { return results[idx[a]].VMID < results[idx[b]].VMID })
+
+	mode := "dry run"
+	if apply {
+		mode = "--apply"
+	}
+	fmt.Fprintf(w, "\n=== Notes plan (%s) ===\n", mode)
+	counts := map[notes.Action]int{}
+	var todo []int
+	for _, i := range idx {
+		r := results[i]
+		block := notes.Build(r, secs, now)
+		existing, _, err := client.GetGuestNotes(r.VMID, proxmox.GuestType(r.GuestType))
+		if err != nil {
+			counts[notes.ActionRefused]++
+			fmt.Fprintf(w, "%-6d %-24s SKIP: cannot read notes: %v (nothing will be written)\n", r.VMID, r.Name, err)
+			continue
+		}
+		d := notes.Plan(r.VMID, r.Name, r.GuestType, existing, block)
+		counts[d.Action]++
+		switch d.Action {
+		case notes.ActionRefused:
+			fmt.Fprintf(w, "%-6d %-24s REFUSED: %v\n", r.VMID, r.Name, d.Err)
+		case notes.ActionAppend, notes.ActionReplace:
+			todo = append(todo, i)
+			outside := len(d.Before)
+			if d.Action == notes.ActionReplace {
+				outside = len(d.After) - len(d.Block)
+			}
+			fmt.Fprintf(w, "%-6d %s\n", r.VMID, r.Name)
+			fmt.Fprintf(w, "       action:  %s\n", d.Action)
+			fmt.Fprintf(w, "       outside the markers: %d bytes of your notes, kept byte-for-byte\n", outside)
+			fmt.Fprintf(w, "       block (%d bytes):\n", len(d.Block))
+			for _, l := range strings.Split(d.Block, "\n") {
+				fmt.Fprintf(w, "         | %s\n", l)
+			}
+		}
+	}
+	fmt.Fprintf(w, "append %d, replace %d, unchanged %d, nothing to write %d, refused/skipped %d\n",
+		counts[notes.ActionAppend], counts[notes.ActionReplace], counts[notes.ActionUnchanged],
+		counts[notes.ActionNothing], counts[notes.ActionRefused])
+
+	if !apply {
+		fmt.Fprintln(w, "Dry run: no notes written. Re-run with --apply to write them.")
+		return 0
+	}
+	code := 0
+	if counts[notes.ActionRefused] > 0 {
+		code = exitWriteFailed
+	}
+	for _, i := range todo {
+		r := results[i]
+		d, err := notes.Apply(client, r.VMID, r.Name, proxmox.GuestType(r.GuestType), notes.Build(r, secs, now))
+		if err != nil {
+			code = exitWriteFailed
+			fmt.Fprintf(w, "FAILED %d %s: %v\n", r.VMID, r.Name, err)
+			continue
+		}
+		if d.Applied {
+			results[i].NotesApplied = true
+			fmt.Fprintf(w, "wrote  %d %s: notes %s (verified)\n", r.VMID, r.Name, d.Action)
+		}
+	}
+	return code
 }

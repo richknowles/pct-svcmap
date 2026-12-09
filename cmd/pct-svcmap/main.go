@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/richknowles/pct-svcmap/notes"
 	"github.com/richknowles/pct-svcmap/proxmox"
 	"github.com/richknowles/pct-svcmap/reporter"
 	"github.com/richknowles/pct-svcmap/scanner"
@@ -44,7 +45,7 @@ OPTIONS:
   --tag                  Plan tags per guest (additive only; never removes a tag)
   --tag-categories       Tag categories: type,ports,docker,security,network,all
   --notes                Plan a pct-svcmap block in each guest's notes
-  --notes-format string  Notes sections: links,alerts,domains,all (default: all)
+  --notes-format string  Add sections: alerts, domains, all (default: links = core only)
   --dry-run              Print the per-guest before/after diff, write nothing
   --apply                Write the planned tags/notes (without it: dry run)
   --filter string        Filter guests by name glob pattern
@@ -65,8 +66,8 @@ EXAMPLES:
   pct-svcmap --report md                        # Full markdown report
   pct-svcmap --report security                  # Security issues only
   pct-svcmap --tag --filter "web-*"             # Tag web-* guests
-  pct-svcmap --notes --notes-format links,alerts # Write notes with links and alerts
-  pct-svcmap --notes --dry-run                  # Preview notes without writing
+  pct-svcmap --notes --notes-format alerts      # Plan notes with security alerts
+  pct-svcmap --notes --apply                    # Write the planned notes
   pct-svcmap --check-update                     # Check for updates
 
 Developed by: %s
@@ -86,8 +87,8 @@ Home page: %s
 	applyFlag := flag.Bool("apply", false, "Write the planned tags/notes to Proxmox (default is a dry run)")
 	dryRunFlag := flag.Bool("dry-run", false, "Print the per-guest before/after diff and write nothing (the default unless --apply)")
 	tagCategoriesFlag := flag.String("tag-categories", "all", "Tag categories: type,ports,docker,security,network,all")
-	notesFlag := flag.Bool("notes", false, "Write auto-generated Markdown to each guest's Proxmox notes field")
-	notesFormatFlag := flag.String("notes-format", "all", "Notes sections: links,alerts,domains,all")
+	notesFlag := flag.Bool("notes", false, "Plan a pct-svcmap block in each guest's notes (writes only with --apply)")
+	notesFormatFlag := flag.String("notes-format", "links", "Notes sections: links (core, always on), alerts, domains, all")
 	filterFlag := flag.String("filter", "", "Filter by guest name glob pattern (filepath.Match)")
 	includeStoppedFlag := flag.Bool("include-stopped", false, "Include stopped/paused guests")
 	nmapFlag := flag.String("nmap", "", "nmap cross-validation mode: quick, default, full")
@@ -167,7 +168,7 @@ Home page: %s
 	}
 
 	categories := tagger.ParseCategories(*tagCategoriesFlag)
-	notesFormats := reporter.ParseNotesFormats(*notesFormatFlag)
+	notesSections := notes.ParseSections(*notesFormatFlag)
 
 	execCfg := proxmox.ExecConfig{
 		TimeoutSecs: *timeoutFlag,
@@ -215,33 +216,7 @@ Home page: %s
 	}
 
 	if *notesFlag {
-		for i := range results {
-			r := &results[i]
-			gtype := proxmox.GuestType(r.GuestType)
-			newBlock := reporter.BuildGuestNote(*r, notesFormats)
-
-			if !*applyFlag {
-				fmt.Fprintf(os.Stderr, "--- notes plan (dry run) for %s (%d) ---\n%s\n", r.Name, r.VMID, newBlock)
-				continue
-			}
-
-			existing, digest, getErr := nodeClient.GetGuestNotes(r.VMID, gtype)
-			if getErr != nil {
-				fmt.Fprintf(os.Stderr, "notes: cannot read %s (%d): %v (nothing written)\n", r.Name, r.VMID, getErr)
-				exitCode = max(exitCode, exitWriteFailed)
-				continue
-			}
-			merged := reporter.InjectNote(existing, newBlock)
-			if setErr := nodeClient.SetGuestNotes(r.VMID, gtype, merged, digest); setErr != nil {
-				fmt.Fprintf(os.Stderr, "notes: write failed for %s (%d): %v\n", r.Name, r.VMID, setErr)
-				exitCode = max(exitCode, exitWriteFailed)
-				continue
-			}
-			r.NotesApplied = true
-		}
-		if !*applyFlag {
-			fmt.Fprintln(os.Stderr, "Dry run: no notes written. Re-run with --apply to write them.")
-		}
+		exitCode = max(exitCode, runNotes(os.Stderr, nodeClient, results, notesSections, *applyFlag))
 	}
 	defer func() {
 		if exitCode != 0 {
