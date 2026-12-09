@@ -36,11 +36,12 @@ OPTIONS:
   --node string          Proxmox node name (default: hostname)
   --report string        Output type: md, json, summary, security, security-full
   --format string        Output format for summary/security: md, json (default: md)
-  --tag                  Apply auto-generated tags to guests
+  --tag                  Plan tags per guest (additive only; never removes a tag)
   --tag-categories       Tag categories: type,ports,docker,security,network,all
-  --notes                Write auto-generated Markdown to guest notes fields
+  --notes                Plan a pct-svcmap block in each guest's notes
   --notes-format string  Notes sections: links,alerts,domains,all (default: all)
-  --dry-run              Preview changes (requires --tag or --notes)
+  --dry-run              Print the per-guest before/after diff, write nothing
+  --apply                Write the planned tags/notes (without it: dry run)
   --filter string        Filter guests by name glob pattern
   --nmap string          nmap cross-validation mode: quick, default, full
   --include-stopped      Include stopped/paused guests
@@ -73,8 +74,9 @@ Home page: %s
 	reportFlag := flag.String("report", "", "Report type: md, json, summary, security, security-full")
 	formatFlag := flag.String("format", "md", "Output format for summary/security reports: md, json")
 	outputFlag := flag.String("output", "", "Write report to file (default: stdout)")
-	tagFlag := flag.Bool("tag", false, "Apply auto-generated tags to guests")
-	dryRunFlag := flag.Bool("dry-run", false, "Show what would be applied (requires --tag or --notes)")
+	tagFlag := flag.Bool("tag", false, "Plan auto-generated tags for guests (writes only with --apply)")
+	applyFlag := flag.Bool("apply", false, "Write the planned tags/notes to Proxmox (default is a dry run)")
+	dryRunFlag := flag.Bool("dry-run", false, "Print the per-guest before/after diff and write nothing (the default unless --apply)")
 	tagCategoriesFlag := flag.String("tag-categories", "all", "Tag categories: type,ports,docker,security,network,all")
 	notesFlag := flag.Bool("notes", false, "Write auto-generated Markdown to each guest's Proxmox notes field")
 	notesFormatFlag := flag.String("notes-format", "all", "Notes sections: links,alerts,domains,all")
@@ -116,8 +118,12 @@ Home page: %s
 		return
 	}
 
-	if *dryRunFlag && !*tagFlag && !*notesFlag {
-		fmt.Fprintln(os.Stderr, "error: --dry-run requires --tag or --notes")
+	if (*dryRunFlag || *applyFlag) && !*tagFlag && !*notesFlag {
+		fmt.Fprintln(os.Stderr, "error: --apply / --dry-run require --tag or --notes")
+		os.Exit(1)
+	}
+	if *dryRunFlag && *applyFlag {
+		fmt.Fprintln(os.Stderr, "error: --dry-run and --apply are mutually exclusive")
 		os.Exit(1)
 	}
 	validReports := map[string]bool{
@@ -158,12 +164,6 @@ Home page: %s
 		Verbose:        *verboseFlag,
 		NmapMode:       *nmapFlag,
 	}
-	mergeCfg := tagger.MergeConfig{
-		DryRun:     *dryRunFlag,
-		Verbose:    *verboseFlag,
-		Categories: categories,
-	}
-
 	start := time.Now()
 	results, err := scanner.ScanAll(nodeClient, scanCfg)
 	if err != nil {
@@ -175,26 +175,19 @@ Home page: %s
 		results[i].GeneratedTags = tagger.GenerateTags(results[i], categories)
 	}
 
+	// Writes are opt-in: --tag / --notes print a plan; --apply writes it.
+	exitCode := 0
 	var diffs []tagger.TagDiff
 	if *tagFlag {
-		for _, result := range results {
-			gtype := proxmox.GuestType(result.GuestType)
-			diff, applyErr := tagger.ApplyTags(result, nodeClient, gtype, mergeCfg)
-			if applyErr != nil && *verboseFlag {
-				log.Printf("tagging failed for %s (%d): %v", result.Name, result.VMID, applyErr)
-			}
-			diffs = append(diffs, diff)
-		}
-		diffMap := map[int]bool{}
+		var code int
+		diffs, code = runTagging(os.Stderr, nodeClient, results, *applyFlag)
+		exitCode = max(exitCode, code)
+		applied := map[int]bool{}
 		for _, d := range diffs {
-			if d.WouldChange && !mergeCfg.DryRun {
-				diffMap[d.VMID] = true
-			}
+			applied[d.VMID] = d.Applied
 		}
 		for i := range results {
-			if diffMap[results[i].VMID] {
-				results[i].TagsApplied = true
-			}
+			results[i].TagsApplied = applied[results[i].VMID]
 		}
 	}
 
@@ -204,28 +197,34 @@ Home page: %s
 			gtype := proxmox.GuestType(r.GuestType)
 			newBlock := reporter.BuildGuestNote(*r, notesFormats)
 
-			if *dryRunFlag {
-				fmt.Fprintf(os.Stderr, "--- dry-run notes for %s (%d) ---\n%s\n", r.Name, r.VMID, newBlock)
+			if !*applyFlag {
+				fmt.Fprintf(os.Stderr, "--- notes plan (dry run) for %s (%d) ---\n%s\n", r.Name, r.VMID, newBlock)
 				continue
 			}
 
-			existing, getErr := nodeClient.GetGuestNotes(r.VMID, gtype)
+			existing, digest, getErr := nodeClient.GetGuestNotes(r.VMID, gtype)
 			if getErr != nil {
-				if *verboseFlag {
-					log.Printf("get notes failed for %s (%d): %v", r.Name, r.VMID, getErr)
-				}
+				fmt.Fprintf(os.Stderr, "notes: cannot read %s (%d): %v (nothing written)\n", r.Name, r.VMID, getErr)
+				exitCode = max(exitCode, exitWriteFailed)
 				continue
 			}
 			merged := reporter.InjectNote(existing, newBlock)
-			if setErr := nodeClient.SetGuestNotes(r.VMID, gtype, merged); setErr != nil {
-				if *verboseFlag {
-					log.Printf("set notes failed for %s (%d): %v", r.Name, r.VMID, setErr)
-				}
+			if setErr := nodeClient.SetGuestNotes(r.VMID, gtype, merged, digest); setErr != nil {
+				fmt.Fprintf(os.Stderr, "notes: write failed for %s (%d): %v\n", r.Name, r.VMID, setErr)
+				exitCode = max(exitCode, exitWriteFailed)
 				continue
 			}
 			r.NotesApplied = true
 		}
+		if !*applyFlag {
+			fmt.Fprintln(os.Stderr, "Dry run: no notes written. Re-run with --apply to write them.")
+		}
 	}
+	defer func() {
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+	}()
 
 	out := os.Stdout
 	if *outputFlag != "" {

@@ -1,0 +1,118 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/richknowles/pct-svcmap/proxmox"
+	"github.com/richknowles/pct-svcmap/scanner"
+	"github.com/richknowles/pct-svcmap/tagger"
+)
+
+// Exit codes for write runs.
+const (
+	exitWriteFailed = 1 // a write or its verification failed
+	exitWouldRemove = 2 // a plan would remove existing data; nothing written
+)
+
+// runTagging plans tag changes for every guest from its current config,
+// prints the per-guest diff, and writes only when apply is set.
+// It never writes if any plan would remove a tag.
+func runTagging(w io.Writer, client *proxmox.NodeClient, results []scanner.GuestScanResult, apply bool) ([]tagger.TagDiff, int) {
+	sorted := append([]scanner.GuestScanResult(nil), results...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].VMID < sorted[j].VMID })
+
+	// Plan from each guest's current config, not the scan-start snapshot.
+	var plans []tagger.TagDiff
+	for _, r := range sorted {
+		gtype := proxmox.GuestType(r.GuestType)
+		before, _, err := client.GetGuestTags(r.VMID, gtype)
+		if err != nil {
+			plans = append(plans, tagger.TagDiff{VMID: r.VMID, Name: r.Name, GuestType: r.GuestType,
+				Err: fmt.Errorf("cannot read current tags: %v", err)})
+			continue
+		}
+		plans = append(plans, tagger.PlanTags(r.VMID, r.Name, r.GuestType, before, r.GeneratedTags))
+	}
+
+	mode := "dry run"
+	if apply {
+		mode = "--apply"
+	}
+	fmt.Fprintf(w, "\n=== Tag plan (%s) ===\n", mode)
+	unchanged, removing := 0, 0
+	for _, p := range plans {
+		switch {
+		case p.Err != nil:
+			fmt.Fprintf(w, "%-6d %-24s SKIP: %v (nothing will be written)\n", p.VMID, p.Name, p.Err)
+		case len(p.Removed) > 0:
+			removing++
+			printTagDiff(w, p)
+		case p.WouldChange:
+			printTagDiff(w, p)
+		default:
+			unchanged++
+		}
+	}
+	fmt.Fprintf(w, "%d guest(s) already carry every generated tag; no change.\n", unchanged)
+
+	if removing > 0 {
+		fmt.Fprintf(w, "\nERROR: %d guest(s) would LOSE existing tags (see 'removed' above).\n", removing)
+		fmt.Fprintln(w, "This is a bug in pct-svcmap. Nothing has been written. Please report it.")
+		os.Exit(exitWouldRemove)
+	}
+
+	byVMID := map[int]scanner.GuestScanResult{}
+	for _, r := range sorted {
+		byVMID[r.VMID] = r
+	}
+
+	if !apply {
+		fmt.Fprintln(w, "Dry run: no tags written. Re-run with --apply to write them.")
+		return plans, 0
+	}
+
+	code := 0
+	for i, p := range plans {
+		if p.Err != nil || !p.WouldChange {
+			continue
+		}
+		r := byVMID[p.VMID]
+		done, err := tagger.ApplyTags(client, r.VMID, r.Name, proxmox.GuestType(r.GuestType), r.GeneratedTags)
+		if err != nil {
+			code = exitWriteFailed
+			done.Err = err
+			fmt.Fprintf(w, "FAILED %d %s: %v\n", r.VMID, r.Name, err)
+			if done.Before != "" {
+				fmt.Fprintf(w, "       restore with: pvesh set %s --tags '%s'\n",
+					fmt.Sprintf("/nodes/%s/%s/%d/config", client.Node, r.GuestType, r.VMID), done.Before)
+			}
+		} else if done.Applied {
+			fmt.Fprintf(w, "wrote  %d %s: +%s (verified)\n", r.VMID, r.Name, strings.Join(done.NewTags, ", "))
+		}
+		plans[i] = done
+	}
+	return plans, code
+}
+
+func printTagDiff(w io.Writer, p tagger.TagDiff) {
+	removed := "(none)"
+	if len(p.Removed) > 0 {
+		removed = strings.Join(p.Removed, ", ") + "   <-- REFUSED"
+	}
+	fmt.Fprintf(w, "%-6d %s\n", p.VMID, p.Name)
+	fmt.Fprintf(w, "       before:  %s\n", orDash(p.Before))
+	fmt.Fprintf(w, "       added:   %s\n", strings.Join(p.NewTags, ", "))
+	fmt.Fprintf(w, "       removed: %s\n", removed)
+	fmt.Fprintf(w, "       after:   %s\n", p.After)
+}
+
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}

@@ -2,6 +2,7 @@ package proxmox
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -100,33 +101,80 @@ func (c *NodeClient) ExecInQEMU(vmid int, args ...string) ([]byte, error) {
 	return RunCommand(c.Cfg, "qm", qmArgs...)
 }
 
-// SetGuestTags writes a semicolon-delimited tag string to the guest config.
-func (c *NodeClient) SetGuestTags(vmid int, gtype GuestType, tags string) error {
-	path := fmt.Sprintf("/nodes/%s/%s/%d/config", c.Node, string(gtype), vmid)
-	_, err := RunCommand(c.Cfg, "pvesh", "set", path, "--tags", tags)
-	return err
+// ErrConfigModified means Proxmox refused a write because the guest config
+// changed after it was read (digest mismatch). The caller should re-read,
+// re-merge and retry rather than overwrite someone else's change.
+var ErrConfigModified = errors.New("guest config was modified since it was read")
+
+func (c *NodeClient) configPath(vmid int, gtype GuestType) string {
+	return fmt.Sprintf("/nodes/%s/%s/%d/config", c.Node, string(gtype), vmid)
 }
 
-// GetGuestNotes reads the description/notes field from a guest's Proxmox config.
-func (c *NodeClient) GetGuestNotes(vmid int, gtype GuestType) (string, error) {
-	path := fmt.Sprintf("/nodes/%s/%s/%d/config", c.Node, string(gtype), vmid)
-	data, err := RunCommand(c.Cfg, "pvesh", "get", path, "--output-format", "json")
+// GetGuestConfig reads a guest's current config straight from Proxmox.
+// This is the authoritative source for tags and notes; the guest list
+// endpoint is a snapshot from scan start and must not be used for writes.
+func (c *NodeClient) GetGuestConfig(vmid int, gtype GuestType) (*GuestConfigEntry, error) {
+	data, err := RunCommand(c.Cfg, "pvesh", "get", c.configPath(vmid, gtype), "--output-format", "json")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var cfg GuestConfigEntry
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return "", fmt.Errorf("parse guest config: %w", err)
+		return nil, fmt.Errorf("parse guest config: %w", err)
 	}
-	return cfg.Description, nil
+	return &cfg, nil
 }
 
-// SetGuestNotes writes the description/notes field for a guest via pvesh.
-// The notes string is passed as a direct argument — no shell interpretation.
-func (c *NodeClient) SetGuestNotes(vmid int, gtype GuestType, notes string) error {
-	path := fmt.Sprintf("/nodes/%s/%s/%d/config", c.Node, string(gtype), vmid)
-	_, err := RunCommand(c.Cfg, "pvesh", "set", path, "--description", notes)
+// GetGuestTags returns the guest's current raw tag string and config digest.
+func (c *NodeClient) GetGuestTags(vmid int, gtype GuestType) (string, string, error) {
+	cfg, err := c.GetGuestConfig(vmid, gtype)
+	if err != nil {
+		return "", "", err
+	}
+	return cfg.Tags, cfg.Digest, nil
+}
+
+// SetGuestTags writes the full tag string. Proxmox replaces the tags field
+// wholesale, so tags must already be the union of current and new tags.
+// A non-empty digest makes the write fail with ErrConfigModified if the
+// config changed after it was read.
+func (c *NodeClient) SetGuestTags(vmid int, gtype GuestType, tags, digest string) error {
+	return c.setConfig(vmid, gtype, digest, "--tags", tags)
+}
+
+// GetGuestNotes returns the guest's current description and config digest.
+func (c *NodeClient) GetGuestNotes(vmid int, gtype GuestType) (string, string, error) {
+	cfg, err := c.GetGuestConfig(vmid, gtype)
+	if err != nil {
+		return "", "", err
+	}
+	return cfg.Description, cfg.Digest, nil
+}
+
+// SetGuestNotes writes the description/notes field. The text is passed as a
+// direct argument (no shell). Digest semantics match SetGuestTags.
+func (c *NodeClient) SetGuestNotes(vmid int, gtype GuestType, notes, digest string) error {
+	return c.setConfig(vmid, gtype, digest, "--description", notes)
+}
+
+func (c *NodeClient) setConfig(vmid int, gtype GuestType, digest string, kv ...string) error {
+	args := append([]string{"set", c.configPath(vmid, gtype)}, kv...)
+	if digest != "" {
+		args = append(args, "--digest", digest)
+	}
+	_, err := RunCommand(c.Cfg, "pvesh", args...)
+	if err != nil && isDigestConflict(err) {
+		return fmt.Errorf("%w: %v", ErrConfigModified, err)
+	}
 	return err
+}
+
+// isDigestConflict recognises Proxmox's refusal of a stale-digest write.
+func isDigestConflict(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "modified configuration") ||
+		strings.Contains(msg, "file changed by other user") ||
+		strings.Contains(msg, "digest")
 }
 
 func parseIPsFromLXC(data []byte) ([]string, error) {
