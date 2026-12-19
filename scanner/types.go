@@ -91,4 +91,7 @@ type ScanConfig struct {
 	Verbose        bool
 	NmapMode       string
 	WebUI          webui.Config
+	// Progress, if set, is called once per guest as its scan finishes,
+	// from the collecting goroutine (never concurrently).
+	Progress func(done, total int, r GuestScanResult)
 }

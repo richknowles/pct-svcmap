@@ -56,6 +56,7 @@ OPTIONS:
   --include-stopped      Include stopped/paused guests
   --workers int          Concurrent worker count (default: 10)
   --timeout int          Per-exec timeout in seconds (default: 5)
+  --progress             Show a progress bar on stderr while guests are scanned
   --verbose              Verbose logging to stderr
   --version              Show version info
   --check-update         Check for updates on GitHub
@@ -93,6 +94,7 @@ Home page: %s
 	includeStoppedFlag := flag.Bool("include-stopped", false, "Include stopped/paused guests")
 	nmapFlag := flag.String("nmap", "", "nmap cross-validation mode: quick, default, full")
 	verboseFlag := flag.Bool("verbose", false, "Verbose logging to stderr")
+	progressFlag := flag.Bool("progress", false, "Show a progress bar on stderr while guests are scanned")
 	denyPortsFlag := flag.String("deny-ports", "", "Comma-separated ports never treated as web UIs, added to the built-in denylist")
 	allowPortsFlag := flag.String("allow-ports", "", "Comma-separated ports to remove from the built-in denylist")
 	noProbeFlag := flag.Bool("no-probe", false, "Skip the HTTP web-UI probe; only community-scripts matches are tagged")
@@ -187,6 +189,9 @@ Home page: %s
 		Verbose:        *verboseFlag,
 		NmapMode:       *nmapFlag,
 		WebUI:          webui.NewConfig(denyPorts, allowPorts, *noProbeFlag),
+	}
+	if *progressFlag {
+		scanCfg.Progress = progressBar(os.Stderr, time.Now())
 	}
 	start := time.Now()
 	results, err := scanner.ScanAll(nodeClient, scanCfg)

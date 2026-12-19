@@ -93,6 +93,9 @@ func runWorkerPool(guests []proxmox.Guest, cfg ScanConfig, client *proxmox.NodeC
 	var out []GuestScanResult
 	for r := range results {
 		out = append(out, r)
+		if cfg.Progress != nil {
+			cfg.Progress(len(out), len(guests), r)
+		}
 	}
 	return out
 }
