@@ -8,7 +8,7 @@ import (
 	"github.com/richknowles/pct-svcmap/webui"
 )
 
-// Port tags are bare numbers for confirmed web UIs only; candidates and
+// Port tags are port-<n> for confirmed web UIs only; candidates and
 // other listeners never become tags.
 func TestPortTagsAreConfirmedUIsOnly(t *testing.T) {
 	r := scanner.GuestScanResult{
@@ -24,7 +24,7 @@ func TestPortTagsAreConfirmedUIsOnly(t *testing.T) {
 		},
 	}
 	got := GenerateTags(r, []TagCategory{CategoryPorts})
-	if want := []string{"8089", "8096"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"port-8089", "port-8096"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("port tags = %v, want %v", got, want)
 	}
 }

@@ -122,11 +122,11 @@ func TestApplyIgnoresStaleSnapshotAndKeepsConcurrentEdits(t *testing.T) {
 	// Someone adds "keep-me" after the scan started but before tagging.
 	s.tags = "prod;keep-me"
 
-	if _, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"8080"}); err != nil {
+	if _, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"port-8080"}); err != nil {
 		t.Fatalf("ApplyTags: %v", err)
 	}
-	if s.tags != "prod;keep-me;8080" {
-		t.Fatalf("tags = %q, want prod;keep-me;8080", s.tags)
+	if s.tags != "prod;keep-me;port-8080" {
+		t.Fatalf("tags = %q, want prod;keep-me;port-8080", s.tags)
 	}
 }
 
@@ -139,11 +139,11 @@ func TestApplyRetriesOnDigestConflict(t *testing.T) {
 		s.version++
 	}
 
-	diff, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"8080"})
+	diff, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"port-8080"})
 	if err != nil {
 		t.Fatalf("ApplyTags: %v", err)
 	}
-	if s.tags != "prod;added-meanwhile;8080" {
+	if s.tags != "prod;added-meanwhile;port-8080" {
 		t.Fatalf("tags = %q, concurrent edit lost", s.tags)
 	}
 	if diff.Before != "prod;added-meanwhile" {
@@ -153,7 +153,7 @@ func TestApplyRetriesOnDigestConflict(t *testing.T) {
 
 func TestApplyFailsLoudlyWhenReadBackIsMissingTags(t *testing.T) {
 	s := &fakeStore{tags: "prod;media", dropOnWrite: "media"}
-	_, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"8080"})
+	_, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"port-8080"})
 	if !errors.Is(err, ErrVerifyFailed) {
 		t.Fatalf("err = %v, want ErrVerifyFailed", err)
 	}
@@ -172,7 +172,7 @@ func (f *failingRead) GetGuestTags(int, proxmox.GuestType) (string, string, erro
 // generated set alone is exactly how tags get wiped.
 func TestApplyWritesNothingWhenCurrentTagsUnreadable(t *testing.T) {
 	s := &failingRead{}
-	if _, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"8080"}); err == nil {
+	if _, err := ApplyTags(s, 105, "web", proxmox.GuestTypeLXC, []string{"port-8080"}); err == nil {
 		t.Fatal("expected an error")
 	}
 	if s.writes != 0 {

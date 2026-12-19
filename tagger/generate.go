@@ -73,10 +73,11 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 	}
 
 	if hasCategory(categories, CategoryPorts) {
-		// Tag = bare port number, confirmed web UIs only (see package
-		// webui). Candidates are never tagged.
+		// Tag = port-<n>, confirmed web UIs only (see package webui).
+		// Candidates are never tagged. Never a bare number: the IP-Tag
+		// helper script treats an all-digit tag as a stale IP and strips it.
 		for _, ui := range result.WebUI.UIs {
-			set[strconv.Itoa(ui.Port)] = true
+			set[PortTag(ui.Port)] = true
 		}
 	}
 
@@ -161,3 +162,6 @@ func setToSlice(set map[string]bool) []string {
 	}
 	return out
 }
+
+// PortTag is the tag for a confirmed web UI port: "port-3000".
+func PortTag(port int) string { return "port-" + strconv.Itoa(port) }

@@ -6,8 +6,15 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
+
+// waitDelay bounds how long RunCommand waits for output pipes after the
+// timeout kills a command. pct exec and qm guest exec start children
+// (lxc-attach, the guest agent) that keep the pipe open; without this the
+// timeout fires but Run() waits on the pipe forever and the whole scan hangs.
+const waitDelay = 2 * time.Second
 
 // ExecConfig holds timeout and verbosity settings for all command executions.
 type ExecConfig struct {
@@ -27,6 +34,11 @@ func RunCommand(cfg ExecConfig, name string, args ...string) ([]byte, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, name, args...)
+	// Own process group, so a timeout kills the command and every child it
+	// started, not just the parent.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = waitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
