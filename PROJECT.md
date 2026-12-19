@@ -4,9 +4,11 @@
 Before making ANY commit, run:
 ```bash
 git config user.name "Rich Knowles"
-git config user.email "rich@itwerks.net"
+git config user.email "25028091+richknowles@users.noreply.github.com"
 ```
-Every commit must show **Rich Knowles <rich@itwerks.net>**. No Co-Authored-By. No Claude attribution.
+Every commit must show **Rich Knowles <25028091+richknowles@users.noreply.github.com>** (GitHub noreply).
+Never commit with a personal email address: commit emails are public permanently.
+No Co-Authored-By. No Claude attribution.
 
 ## What This Is
 Proxmox LXC/VM/Docker service discovery with IP:PORT mapping.

@@ -68,8 +68,12 @@ type QMIPAddress struct {
 }
 
 // GuestConfigEntry holds relevant fields from pvesh get .../config output.
+// Digest is the SHA1 of the config file; passing it back on a write makes
+// Proxmox refuse the write if anything changed the config in between.
 type GuestConfigEntry struct {
 	Hostname    string `json:"hostname"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Tags        string `json:"tags"`
+	Digest      string `json:"digest"`
 }

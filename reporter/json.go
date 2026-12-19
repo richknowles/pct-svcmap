@@ -7,14 +7,15 @@ import (
 
 	"github.com/richknowles/pct-svcmap/scanner"
 	"github.com/richknowles/pct-svcmap/tagger"
+	"github.com/richknowles/pct-svcmap/webui"
 )
 
 // JSONReport is the complete JSON output schema.
 type JSONReport struct {
-	GeneratedAt  time.Time        `json:"generated_at"`
-	Node         string           `json:"node"`
-	ScanDuration string           `json:"scan_duration"`
-	Summary      JSONSummary      `json:"summary"`
+	GeneratedAt  time.Time         `json:"generated_at"`
+	Node         string            `json:"node"`
+	ScanDuration string            `json:"scan_duration"`
+	Summary      JSONSummary       `json:"summary"`
 	Guests       []JSONGuestResult `json:"guests"`
 }
 
@@ -47,6 +48,7 @@ type JSONGuestResult struct {
 	MergedTags       []string              `json:"merged_tags,omitempty"`
 	TagsApplied      bool                  `json:"tags_applied"`
 	NotesApplied     bool                  `json:"notes_applied,omitempty"`
+	WebUI            webui.Result          `json:"web_ui"`
 	ScanError        string                `json:"scan_error,omitempty"`
 }
 
@@ -65,9 +67,9 @@ type JSONService struct {
 
 // JSONDockerContainer is the JSON representation of a Docker container.
 type JSONDockerContainer struct {
-	ID    string          `json:"id"`
-	Name  string          `json:"name"`
-	Image string          `json:"image"`
+	ID    string           `json:"id"`
+	Name  string           `json:"name"`
+	Image string           `json:"image"`
 	Ports []JSONDockerPort `json:"ports"`
 }
 
@@ -177,6 +179,7 @@ func toJSONGuest(r scanner.GuestScanResult, hasDiff bool, diff tagger.TagDiff) J
 		GeneratedTags:    generatedTags,
 		TagsApplied:      r.TagsApplied,
 		NotesApplied:     r.NotesApplied,
+		WebUI:            r.WebUI,
 		ScanError:        r.ScanError,
 	}
 	if hasDiff {

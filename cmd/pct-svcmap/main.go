@@ -9,19 +9,25 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/richknowles/pct-svcmap/notes"
 	"github.com/richknowles/pct-svcmap/proxmox"
 	"github.com/richknowles/pct-svcmap/reporter"
 	"github.com/richknowles/pct-svcmap/scanner"
 	"github.com/richknowles/pct-svcmap/tagger"
+	"github.com/richknowles/pct-svcmap/webui"
 )
 
 const currentVersion = "v1.2.0"
 const repoURL = "https://github.com/richknowles/pct-svcmap"
 const authorName = "Rich Knowles"
-const authorEmail = "rich@ajricardo.com"
+
+// issuesURL is the public contact point. No personal email address is
+// compiled into the binary.
+const issuesURL = "https://github.com/richknowles/pct-svcmap/issues"
 
 func main() {
 	flag.Usage = func() {
@@ -36,13 +42,17 @@ OPTIONS:
   --node string          Proxmox node name (default: hostname)
   --report string        Output type: md, json, summary, security, security-full
   --format string        Output format for summary/security: md, json (default: md)
-  --tag                  Apply auto-generated tags to guests
+  --tag                  Plan tags per guest (additive only; never removes a tag)
   --tag-categories       Tag categories: type,ports,docker,security,network,all
-  --notes                Write auto-generated Markdown to guest notes fields
-  --notes-format string  Notes sections: links,alerts,domains,all (default: all)
-  --dry-run              Preview changes (requires --tag or --notes)
+  --notes                Plan a pct-svcmap block in each guest's notes
+  --notes-format string  Add sections: alerts, domains, all (default: links = core only)
+  --dry-run              Print the per-guest before/after diff, write nothing
+  --apply                Write the planned tags/notes (without it: dry run)
   --filter string        Filter guests by name glob pattern
   --nmap string          nmap cross-validation mode: quick, default, full
+  --deny-ports list      Extra ports never treated as web UIs (e.g. 8081,9000)
+  --allow-ports list     Remove ports from the built-in denylist
+  --no-probe             Skip the HTTP web-UI probe (community-scripts matches only)
   --include-stopped      Include stopped/paused guests
   --workers int          Concurrent worker count (default: 10)
   --timeout int          Per-exec timeout in seconds (default: 5)
@@ -56,15 +66,15 @@ EXAMPLES:
   pct-svcmap --report md                        # Full markdown report
   pct-svcmap --report security                  # Security issues only
   pct-svcmap --tag --filter "web-*"             # Tag web-* guests
-  pct-svcmap --notes --notes-format links,alerts # Write notes with links and alerts
-  pct-svcmap --notes --dry-run                  # Preview notes without writing
+  pct-svcmap --notes --notes-format alerts      # Plan notes with security alerts
+  pct-svcmap --notes --apply                    # Write the planned notes
   pct-svcmap --check-update                     # Check for updates
 
-Developed by: %s <%s>
-Bugs? %s
+Developed by: %s
+Bugs and ideas: %s
 Home page: %s
 
-`, authorName, authorEmail, repoURL+"/issues", repoURL)
+`, authorName, issuesURL, repoURL)
 	}
 
 	nodeFlag := flag.String("node", defaultHostname(), "Proxmox node name")
@@ -73,15 +83,19 @@ Home page: %s
 	reportFlag := flag.String("report", "", "Report type: md, json, summary, security, security-full")
 	formatFlag := flag.String("format", "md", "Output format for summary/security reports: md, json")
 	outputFlag := flag.String("output", "", "Write report to file (default: stdout)")
-	tagFlag := flag.Bool("tag", false, "Apply auto-generated tags to guests")
-	dryRunFlag := flag.Bool("dry-run", false, "Show what would be applied (requires --tag or --notes)")
+	tagFlag := flag.Bool("tag", false, "Plan auto-generated tags for guests (writes only with --apply)")
+	applyFlag := flag.Bool("apply", false, "Write the planned tags/notes to Proxmox (default is a dry run)")
+	dryRunFlag := flag.Bool("dry-run", false, "Print the per-guest before/after diff and write nothing (the default unless --apply)")
 	tagCategoriesFlag := flag.String("tag-categories", "all", "Tag categories: type,ports,docker,security,network,all")
-	notesFlag := flag.Bool("notes", false, "Write auto-generated Markdown to each guest's Proxmox notes field")
-	notesFormatFlag := flag.String("notes-format", "all", "Notes sections: links,alerts,domains,all")
+	notesFlag := flag.Bool("notes", false, "Plan a pct-svcmap block in each guest's notes (writes only with --apply)")
+	notesFormatFlag := flag.String("notes-format", "links", "Notes sections: links (core, always on), alerts, domains, all")
 	filterFlag := flag.String("filter", "", "Filter by guest name glob pattern (filepath.Match)")
 	includeStoppedFlag := flag.Bool("include-stopped", false, "Include stopped/paused guests")
 	nmapFlag := flag.String("nmap", "", "nmap cross-validation mode: quick, default, full")
 	verboseFlag := flag.Bool("verbose", false, "Verbose logging to stderr")
+	denyPortsFlag := flag.String("deny-ports", "", "Comma-separated ports never treated as web UIs, added to the built-in denylist")
+	allowPortsFlag := flag.String("allow-ports", "", "Comma-separated ports to remove from the built-in denylist")
+	noProbeFlag := flag.Bool("no-probe", false, "Skip the HTTP web-UI probe; only community-scripts matches are tagged")
 	checkUpdateFlag := flag.Bool("check-update", false, "Check for new version on GitHub")
 	selfUpdateFlag := flag.Bool("self-update", false, "Download and install latest release")
 	versionFlag := flag.Bool("version", false, "Show version info")
@@ -103,7 +117,8 @@ Home page: %s
 
 	if *versionFlag {
 		fmt.Printf("pct-svcmap %s\n", currentVersion)
-		fmt.Printf("Developed by: %s <%s>\n", authorName, authorEmail)
+		fmt.Printf("Developed by: %s\n", authorName)
+		fmt.Printf("Bugs and ideas: %s\n", issuesURL)
 		fmt.Printf("Home page: %s\n", repoURL)
 		return
 	}
@@ -116,8 +131,12 @@ Home page: %s
 		return
 	}
 
-	if *dryRunFlag && !*tagFlag && !*notesFlag {
-		fmt.Fprintln(os.Stderr, "error: --dry-run requires --tag or --notes")
+	if (*dryRunFlag || *applyFlag) && !*tagFlag && !*notesFlag {
+		fmt.Fprintln(os.Stderr, "error: --apply / --dry-run require --tag or --notes")
+		os.Exit(1)
+	}
+	if *dryRunFlag && *applyFlag {
+		fmt.Fprintln(os.Stderr, "error: --dry-run and --apply are mutually exclusive")
 		os.Exit(1)
 	}
 	validReports := map[string]bool{
@@ -132,6 +151,16 @@ Home page: %s
 		fmt.Fprintln(os.Stderr, "error: --format must be md or json")
 		os.Exit(1)
 	}
+	denyPorts, err := parsePorts(*denyPortsFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: --deny-ports: %v\n", err)
+		os.Exit(1)
+	}
+	allowPorts, err := parsePorts(*allowPortsFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: --allow-ports: %v\n", err)
+		os.Exit(1)
+	}
 	validNmap := map[string]bool{"": true, "quick": true, "default": true, "full": true}
 	if !validNmap[*nmapFlag] {
 		fmt.Fprintln(os.Stderr, "error: --nmap must be quick, default, or full")
@@ -139,7 +168,7 @@ Home page: %s
 	}
 
 	categories := tagger.ParseCategories(*tagCategoriesFlag)
-	notesFormats := reporter.ParseNotesFormats(*notesFormatFlag)
+	notesSections := notes.ParseSections(*notesFormatFlag)
 
 	execCfg := proxmox.ExecConfig{
 		TimeoutSecs: *timeoutFlag,
@@ -157,13 +186,8 @@ Home page: %s
 		FilterGlob:     *filterFlag,
 		Verbose:        *verboseFlag,
 		NmapMode:       *nmapFlag,
+		WebUI:          webui.NewConfig(denyPorts, allowPorts, *noProbeFlag),
 	}
-	mergeCfg := tagger.MergeConfig{
-		DryRun:     *dryRunFlag,
-		Verbose:    *verboseFlag,
-		Categories: categories,
-	}
-
 	start := time.Now()
 	results, err := scanner.ScanAll(nodeClient, scanCfg)
 	if err != nil {
@@ -175,57 +199,30 @@ Home page: %s
 		results[i].GeneratedTags = tagger.GenerateTags(results[i], categories)
 	}
 
+	// Writes are opt-in: --tag / --notes print a plan; --apply writes it.
+	exitCode := 0
 	var diffs []tagger.TagDiff
 	if *tagFlag {
-		for _, result := range results {
-			gtype := proxmox.GuestType(result.GuestType)
-			diff, applyErr := tagger.ApplyTags(result, nodeClient, gtype, mergeCfg)
-			if applyErr != nil && *verboseFlag {
-				log.Printf("tagging failed for %s (%d): %v", result.Name, result.VMID, applyErr)
-			}
-			diffs = append(diffs, diff)
-		}
-		diffMap := map[int]bool{}
+		var code int
+		diffs, code = runTagging(os.Stderr, nodeClient, results, *applyFlag)
+		exitCode = max(exitCode, code)
+		applied := map[int]bool{}
 		for _, d := range diffs {
-			if d.WouldChange && !mergeCfg.DryRun {
-				diffMap[d.VMID] = true
-			}
+			applied[d.VMID] = d.Applied
 		}
 		for i := range results {
-			if diffMap[results[i].VMID] {
-				results[i].TagsApplied = true
-			}
+			results[i].TagsApplied = applied[results[i].VMID]
 		}
 	}
 
 	if *notesFlag {
-		for i := range results {
-			r := &results[i]
-			gtype := proxmox.GuestType(r.GuestType)
-			newBlock := reporter.BuildGuestNote(*r, notesFormats)
-
-			if *dryRunFlag {
-				fmt.Fprintf(os.Stderr, "--- dry-run notes for %s (%d) ---\n%s\n", r.Name, r.VMID, newBlock)
-				continue
-			}
-
-			existing, getErr := nodeClient.GetGuestNotes(r.VMID, gtype)
-			if getErr != nil {
-				if *verboseFlag {
-					log.Printf("get notes failed for %s (%d): %v", r.Name, r.VMID, getErr)
-				}
-				continue
-			}
-			merged := reporter.InjectNote(existing, newBlock)
-			if setErr := nodeClient.SetGuestNotes(r.VMID, gtype, merged); setErr != nil {
-				if *verboseFlag {
-					log.Printf("set notes failed for %s (%d): %v", r.Name, r.VMID, setErr)
-				}
-				continue
-			}
-			r.NotesApplied = true
-		}
+		exitCode = max(exitCode, runNotes(os.Stderr, nodeClient, results, notesSections, *applyFlag))
 	}
+	defer func() {
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+	}()
 
 	out := os.Stdout
 	if *outputFlag != "" {
@@ -329,7 +326,7 @@ func printSummaryTable(results []scanner.GuestScanResult, diffs []tagger.TagDiff
 
 func checkForUpdate() {
 	fmt.Printf("pct-svcmap %s\n", currentVersion)
-	fmt.Printf("Developed by: %s <%s>\n", authorName, authorEmail)
+	fmt.Printf("Developed by: %s\n", authorName)
 	fmt.Println()
 
 	resp, err := http.Get(repoURL + "/releases")
@@ -434,4 +431,21 @@ func doSelfUpdate() {
 	os.Rename(selfPath, selfPath+".bak")
 	os.Rename(tmpFile, selfPath)
 	fmt.Printf("Updated to %s\n", latest)
+}
+
+// parsePorts parses a comma-separated port list such as "8081, 9000".
+func parsePorts(s string) ([]int, error) {
+	var ports []int
+	for _, f := range strings.Split(s, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		p, err := strconv.Atoi(f)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("invalid port %q", f)
+		}
+		ports = append(ports, p)
+	}
+	return ports, nil
 }

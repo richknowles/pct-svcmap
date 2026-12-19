@@ -3,6 +3,7 @@ package tagger
 import (
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/richknowles/pct-svcmap/scanner"
@@ -52,32 +53,6 @@ func hasCategory(cats []TagCategory, want TagCategory) bool {
 	return false
 }
 
-// portTags maps well-known ports to semantic tag names.
-var portTags = map[int]string{
-	21:    "ftp",
-	22:    "ssh",
-	23:    "telnet",
-	25:    "smtp",
-	53:    "dns",
-	80:    "http",
-	389:   "ldap",
-	443:   "https",
-	636:   "ldaps",
-	3000:  "grafana",
-	3306:  "mysql",
-	5000:  "registry",
-	5432:  "postgres",
-	5601:  "kibana",
-	6379:  "redis",
-	6443:  "k8s-api",
-	8080:  "http-alt",
-	8443:  "https-alt",
-	9090:  "prometheus",
-	9200:  "elasticsearch",
-	9300:  "elasticsearch",
-	27017: "mongodb",
-}
-
 // GenerateTags derives new tags from a GuestScanResult filtered by categories.
 // Pass nil or []TagCategory{CategoryAll} to generate all tags.
 func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []string {
@@ -98,10 +73,11 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 	}
 
 	if hasCategory(categories, CategoryPorts) {
-		for _, svc := range result.Services {
-			if tag, ok := portTags[svc.Port]; ok {
-				set[tag] = true
-			}
+		// Tag = port-<n>, confirmed web UIs only (see package webui).
+		// Candidates are never tagged. Never a bare number: the IP-Tag
+		// helper script treats an all-digit tag as a stale IP and strips it.
+		for _, ui := range result.WebUI.UIs {
+			set[PortTag(ui.Port)] = true
 		}
 	}
 
@@ -186,3 +162,6 @@ func setToSlice(set map[string]bool) []string {
 	}
 	return out
 }
+
+// PortTag is the tag for a confirmed web UI port: "port-3000".
+func PortTag(port int) string { return "port-" + strconv.Itoa(port) }

@@ -1,6 +1,10 @@
 package scanner
 
-import "time"
+import (
+	"time"
+
+	"github.com/richknowles/pct-svcmap/webui"
+)
 
 // RiskLevel categorises the severity of a risky service finding.
 type RiskLevel string
@@ -71,6 +75,10 @@ type GuestScanResult struct {
 	GeneratedTags    []string
 	TagsApplied      bool
 	NotesApplied     bool
+
+	// Web-UI detection (see package webui). UIs become port tags;
+	// candidates are reported but never tagged.
+	WebUI webui.Result
 }
 
 // ScanConfig holds all runtime configuration passed to the worker pool.
@@ -82,4 +90,5 @@ type ScanConfig struct {
 	FilterGlob     string
 	Verbose        bool
 	NmapMode       string
+	WebUI          webui.Config
 }

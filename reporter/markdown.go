@@ -112,6 +112,12 @@ func RenderMarkdown(w io.Writer, results []scanner.GuestScanResult,
 			p("**Domains:** %s  \n", strings.Join(r.Domains, ", "))
 		}
 		p("**Detection:** %s  \n", string(r.DetectionMethod))
+		if r.WebUI.App != nil {
+			p("**App:** [%s](%s)  \n", mdSafe(r.WebUI.App.Name), r.WebUI.App.URL())
+		}
+		for _, ui := range r.WebUI.UIs {
+			p("**Web UI:** %s (%s)  \n", ui.URL, ui.Source)
+		}
 
 		existingTags := tagger.ParseTagString(r.ExistingTags)
 		if len(existingTags) > 0 {

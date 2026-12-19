@@ -107,8 +107,8 @@ EXAMPLES:
   pct-svcmap --tag --filter "web-*"     # Tag web-* guests
   pct-svcmap --check-update           # Check for updates
 
-Developed by: Rich Knowles rich@ajricardo.com
-Bugs? Please open a PR on GitHub: https://github.com/richknowles/pct-svcmap/issues
+Developed by: Rich Knowles
+Bugs and ideas: https://github.com/richknowles/pct-svcmap/issues
 Home page: https://github.com/richknowles/pct-svcmap
 ```
 

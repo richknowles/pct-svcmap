@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/richknowles/pct-svcmap/proxmox"
+	"github.com/richknowles/pct-svcmap/webui"
 )
 
 // ScanAll enumerates all guests, filters them, then fans out to a worker pool.
@@ -98,12 +99,12 @@ func runWorkerPool(guests []proxmox.Guest, cfg ScanConfig, client *proxmox.NodeC
 
 func scanGuest(guest proxmox.Guest, cfg ScanConfig, client *proxmox.NodeClient) GuestScanResult {
 	result := GuestScanResult{
-		VMID:        guest.VMID,
-		Name:        guest.Name,
-		GuestType:   string(guest.Type),
-		Status:      guest.Status,
+		VMID:         guest.VMID,
+		Name:         guest.Name,
+		GuestType:    string(guest.Type),
+		Status:       guest.Status,
 		ExistingTags: guest.Tags,
-		ScannedAt:   time.Now(),
+		ScannedAt:    time.Now(),
 	}
 
 	if guest.Status != "running" {
@@ -166,7 +167,24 @@ func scanGuest(guest proxmox.Guest, cfg ScanConfig, client *proxmox.NodeClient) 
 		}
 	}
 
+	// Web-UI detection runs last so nmap-discovered ports are included.
+	result.WebUI = webui.Detect(webuiInput(result), cfg.WebUI)
+
 	return result
+}
+
+// webuiInput adapts a scan result to the web-UI detector's input.
+func webuiInput(r GuestScanResult) webui.Input {
+	in := webui.Input{Name: r.Name, Hostnames: r.Domains, IPs: r.IPs}
+	for _, c := range r.DockerContainers {
+		in.Images = append(in.Images, c.Image)
+	}
+	for _, s := range r.Services {
+		in.Listeners = append(in.Listeners, webui.Listener{
+			Proto: s.Protocol, Port: s.Port, Bind: s.BindAddr, Process: s.ProcessName,
+		})
+	}
+	return in
 }
 
 func matchesFilter(name, pattern string) bool {
