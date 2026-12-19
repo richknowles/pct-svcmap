@@ -1,7 +1,6 @@
 package tagger
 
 import (
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,17 +75,21 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 		// Tag = port-<n>, confirmed web UIs only (see package webui).
 		// Candidates are never tagged. Never a bare number: the IP-Tag
 		// helper script treats an all-digit tag as a stale IP and strips it.
+		// A UI that a Docker container publishes goes to the guest's notes
+		// instead: a Docker host can publish dozens, and tags are for a glance.
+		published := DockerPublishedPorts(result)
 		for _, ui := range result.WebUI.UIs {
-			set[PortTag(ui.Port)] = true
+			if !published[ui.Port] {
+				set[PortTag(ui.Port)] = true
+			}
 		}
 	}
 
 	if hasCategory(categories, CategoryDocker) {
+		// Only the fact that Docker runs here. Container names and images
+		// belong in the report and the notes, not in the tag list.
 		if result.DockerAvailable {
 			set["docker"] = true
-			for _, tag := range TagsFromDockerContainers(result.DockerContainers) {
-				set[tag] = true
-			}
 		}
 	}
 
@@ -106,40 +109,6 @@ func GenerateTags(result scanner.GuestScanResult, categories []TagCategory) []st
 	}
 
 	return deduplicateTags(setToSlice(set))
-}
-
-// TagsFromDockerContainers extracts image-based tags from container images.
-func TagsFromDockerContainers(containers []scanner.DockerContainer) []string {
-	set := map[string]bool{}
-	for _, c := range containers {
-		name := c.Image
-		// Strip tag portion (e.g. "nginx:latest" → "nginx")
-		if idx := strings.Index(name, ":"); idx >= 0 {
-			name = name[:idx]
-		}
-		// Strip repo prefix (e.g. "library/nginx" → "nginx")
-		if idx := strings.LastIndex(name, "/"); idx >= 0 {
-			name = name[idx+1:]
-		}
-		tag := sanitizeTag(name)
-		if tag != "" {
-			set[tag] = true
-		}
-	}
-	return setToSlice(set)
-}
-
-var sanitizeRegexp = regexp.MustCompile(`[^a-z0-9-]`)
-
-// sanitizeTag converts a string to a valid lowercase Proxmox tag.
-func sanitizeTag(s string) string {
-	s = strings.ToLower(s)
-	s = sanitizeRegexp.ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-")
-	if len(s) > 64 {
-		s = s[:64]
-	}
-	return s
 }
 
 func deduplicateTags(tags []string) []string {
@@ -165,3 +134,17 @@ func setToSlice(set map[string]bool) []string {
 
 // PortTag is the tag for a confirmed web UI port: "port-3000".
 func PortTag(port int) string { return "port-" + strconv.Itoa(port) }
+
+// DockerPublishedPorts returns the host ports that the guest's Docker
+// containers publish. Web UIs on these ports are listed in notes, not tagged.
+func DockerPublishedPorts(r scanner.GuestScanResult) map[int]bool {
+	out := map[int]bool{}
+	for _, c := range r.DockerContainers {
+		for _, p := range c.Ports {
+			if p.HostPort > 0 {
+				out[p.HostPort] = true
+			}
+		}
+	}
+	return out
+}

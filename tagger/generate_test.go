@@ -28,3 +28,21 @@ func TestPortTagsAreConfirmedUIsOnly(t *testing.T) {
 		t.Fatalf("port tags = %v, want %v", got, want)
 	}
 }
+
+// On a Docker host, web UIs that a container publishes go to notes, not tags;
+// a UI the guest serves itself is still tagged. Docker adds only "docker".
+func TestDockerPublishedUIsAreNotTagged(t *testing.T) {
+	r := scanner.GuestScanResult{
+		GuestType:       "lxc",
+		DockerAvailable: true,
+		DockerContainers: []scanner.DockerContainer{
+			{Name: "grafana", Image: "grafana/grafana-oss:latest", Ports: []scanner.DockerPort{{HostPort: 3000, ContainerPort: 3000, Protocol: "tcp"}}},
+			{Name: "x", Image: "3ea06e4cb95e"},
+		},
+		WebUI: webui.Result{UIs: []webui.UI{{Port: 3000, Source: "http-probe"}, {Port: 9443, Source: "community-scripts"}}},
+	}
+	got := GenerateTags(r, []TagCategory{CategoryPorts, CategoryDocker})
+	if want := []string{"docker", "port-9443"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tags = %v, want %v", got, want)
+	}
+}
