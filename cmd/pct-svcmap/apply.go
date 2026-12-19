@@ -107,8 +107,9 @@ func runTagging(w io.Writer, client *proxmox.NodeClient, results []scanner.Guest
 // of guessed.
 func printWebUIReport(w io.Writer, sorted []scanner.GuestScanResult) {
 	fmt.Fprintln(w, "\n=== Web-UI detection ===")
-	nUI, nCand := 0, 0
+	nUI, nCand, nDocker := 0, 0, 0
 	for _, r := range sorted {
+		published := tagger.DockerPublishedPorts(r)
 		d := r.WebUI
 		if len(d.UIs) == 0 && len(d.Candidates) == 0 && d.App == nil {
 			continue
@@ -120,7 +121,12 @@ func printWebUIReport(w io.Writer, sorted []scanner.GuestScanResult) {
 		fmt.Fprintf(w, "%-6d %s%s\n", r.VMID, r.Name, app)
 		for _, ui := range d.UIs {
 			nUI++
-			fmt.Fprintf(w, "       UI         %-5d %-28s (%s)\n", ui.Port, ui.URL, ui.Source)
+			note := ""
+			if published[ui.Port] {
+				nDocker++
+				note = "  docker: notes only, not tagged"
+			}
+			fmt.Fprintf(w, "       UI         %-5d %-28s (%s)%s\n", ui.Port, ui.URL, ui.Source, note)
 		}
 		for _, c := range d.Candidates {
 			nCand++
@@ -128,6 +134,9 @@ func printWebUIReport(w io.Writer, sorted []scanner.GuestScanResult) {
 		}
 	}
 	fmt.Fprintf(w, "%d web UI(s) confirmed; %d candidate(s) listed for review, not tagged.\n", nUI, nCand)
+	if nDocker > 0 {
+		fmt.Fprintf(w, "%d of those are published by Docker containers: listed in the guest's notes (--notes), not tagged.\n", nDocker)
+	}
 }
 
 func printTagDiff(w io.Writer, p tagger.TagDiff) {

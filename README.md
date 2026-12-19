@@ -77,7 +77,7 @@ For each LXC container and QEMU VM it finds, `pct-svcmap`:
 1. Fetches all network interfaces and IPs
 2. Identifies every listening port, its process name, and PID
 3. Detects nested Docker containers and correlates their published ports
-4. Optionally writes semantic tags back to Proxmox guest config
+4. Optionally writes tags back to Proxmox guest config: `port-<n>` for confirmed web UIs, plus type, docker, risky and multi-ip
 5. Outputs a structured Markdown or JSON report
 
 ---
@@ -121,9 +121,9 @@ Home page: https://github.com/richknowles/pct-svcmap
 - **Three-level service detection** — `ss` → `lsof` → `/proc/net/tcp` fallback chain handles minimal containers without standard tooling
 - **Docker-aware** — discovers running containers and maps their published ports to the host IP
 - **QEMU Guest Agent check** — verifies agent availability before attempting VM exec, skips gracefully if absent
-- **Auto-tagging** — derives 20+ semantic tags from discovered services and writes them to Proxmox guest config
+- **Auto-tagging** — tags each guest with `port-<n>` for its confirmed web UIs (Docker-published UIs go to notes instead), plus a few condition tags
 - **Strictly additive merges** — never overwrites or removes existing user-defined tags
-- **Dry-run mode** — preview exactly which tags would be added before committing
+- **Dry run by default** — `--tag` prints the plan; `--apply` writes it
 - **Markdown reports** — executive summary, security warnings table, per-guest service breakdown
 - **JSON export** — full structured dump for diffing, dashboards, or piping to `jq`
 - **Guest name filtering** — `filepath.Match` glob patterns to target specific guests
@@ -362,74 +362,42 @@ The method used is recorded per-guest in both the Markdown and JSON reports (`de
 
 ## Auto-Tagging
 
-When `--tag` is passed, `pct-svcmap` generates semantic tags from each scan result and merges them into the existing Proxmox guest tag string using `pvesh set .../config --tags`.
+`--tag` plans tags for each guest and prints the plan. Nothing is written until you add `--apply`.
 
-### Port-based tags
+```bash
+pct-svcmap --tag --tag-categories ports,security            # dry run: read the plan
+pct-svcmap --tag --tag-categories ports,security --apply    # write it
+```
 
-| Port(s) | Tag |
-|---|---|
-| 21 | `ftp` |
-| 22 | `ssh` |
-| 23 | `telnet` |
-| 25 | `smtp` |
-| 53 | `dns` |
-| 80 | `http` |
-| 389 | `ldap` |
-| 443 | `https` |
-| 636 | `ldaps` |
-| 3000 | `grafana` |
-| 3306 | `mysql` |
-| 5000 | `registry` |
-| 5432 | `postgres` |
-| 5601 | `kibana` |
-| 6379 | `redis` |
-| 6443 | `k8s-api` |
-| 8080 | `http-alt` |
-| 8443 | `https-alt` |
-| 9090 | `prometheus` |
-| 9200 / 9300 | `elasticsearch` |
-| 27017 | `mongodb` |
+### Port tags
 
-### Condition-based tags
+A port is tagged only when it serves a **web UI**, confirmed by an HTTP probe or by the guest's community-scripts app. Other listeners (SSH, databases, APIs) are not tagged; they stay in the JSON and Markdown reports. Ports bound only to loopback are skipped.
 
-| Condition | Tag |
-|---|---|
-| Guest is an LXC container | `lxc` |
-| Guest is a QEMU VM | `vm` |
-| Docker daemon detected | `docker` |
-| Any world-accessible risky service found | `risky` |
-| Guest has more than one IP | `multi-ip` |
-| QEMU VM with no responding guest agent | `no-agent` |
-| Docker image name (e.g. `nginx:latest`) | `nginx` |
+Port tags are written as `port-<n>`, for example `port-3000`. Never as a bare number: the community-scripts IP-Tag service treats an all-digit tag as a stale IP address and removes it.
+
+**Docker hosts:** a web UI that a Docker container publishes is **not** tagged. A Docker host can publish dozens of them, and tags are meant to be read at a glance. Those UIs are listed in the guest's notes instead (`--notes`), and the run output marks them `docker: notes only, not tagged`.
+
+### Other tags
+
+| Category | Condition | Tag |
+|---|---|---|
+| `type` | Guest is an LXC container / QEMU VM | `lxc` / `vm` |
+| `type` | QEMU VM with no responding guest agent | `no-agent` |
+| `docker` | Docker daemon detected | `docker` |
+| `security` | A risky service bound to all interfaces | `risky` |
+| `network` | Guest has more than one IP | `multi-ip` |
+
+Container names and images are never tags; they are in the reports and notes.
 
 ### Merge safety
 
-Tag merges are **strictly additive**. The algorithm:
+Tags are **only ever added**:
 
-1. Read existing tag string from Proxmox (`pvesh get .../config`)
-2. Parse, splitting on both `;` and `,` (handles Proxmox version differences)
-3. Compute the set union with generated tags
-4. Write back only if the union differs from the original
-5. Output is always semicolon-delimited (`pvesh` format)
-
-Existing user-defined tags are **never removed or overwritten**.
-
-### Dry-run mode
-
-```bash
-pct-svcmap --tag --dry-run --verbose
-```
-
-Logs a line for each guest that would change:
-
-```
-[dry-run] web-proxy (100): would add tags: docker, http, https, lxc, nginx
-[dry-run] db-server (101): would add tags: mysql, risky, vm
-```
-
-No `pvesh set` calls are made.
-
----
+1. Each guest's current tags are read from its own config right before writing, never from the scan-start guest list.
+2. Existing tags are kept exactly as they are, in order; new tags are appended.
+3. Every write carries the config digest. If someone else changed the config in the meantime, Proxmox refuses the write and pct-svcmap re-reads and retries.
+4. A plan that would remove any tag stops the whole run before anything is written.
+5. Each write is read back and verified; a missing tag fails loudly with the exact restore command.
 
 ## Reports
 
